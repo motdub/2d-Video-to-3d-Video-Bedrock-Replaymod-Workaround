@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DISPLACE — 3D Depth Viewer</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        body { margin: 0; overflow: hidden; background: #0d0d1a; font-family: "Consolas", monospace; }
+
+        /* ── HUD panel ── */
+        #ui {
+            position: fixed; top: 12px; left: 12px; z-index: 100;
+            background: rgba(10, 10, 30, 0.88);
+            backdrop-filter: blur(6px);
+            padding: 14px 16px; border-radius: 10px;
+            color: #dde; border: 1px solid rgba(150,150,255,0.15);
+            display: flex; flex-direction: column; gap: 10px;
+            min-width: 240px;
+            user-select: none;
+        }
+        #ui h3 {
+            margin: 0 0 4px; font-size: 13px; color: #e94560;
+            letter-spacing: 1px; text-transform: uppercase;
+        }
+        .hud-row { display: flex; align-items: center; gap: 8px; }
+        .hud-label { font-size: 11px; color: #8888aa; min-width: 92px; }
+
+        button {
+            padding: 6px 14px; cursor: pointer;
+            background: #1e1e3a; color: #dde;
+            border: 1px solid rgba(150,150,255,0.25); border-radius: 5px;
+            font-family: "Consolas", monospace; font-size: 11px;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        button:hover { background: #2a2a50; border-color: #e94560; }
+        button.active { background: #e94560; border-color: #ff6680; color: white; }
+
+        input[type="range"] {
+            -webkit-appearance: none; width: 130px; height: 4px;
+            background: #333366; border-radius: 2px; outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 14px; height: 14px;
+            border-radius: 50%; background: #e94560; cursor: pointer;
+        }
+        input[type="checkbox"] { accent-color: #e94560; cursor: pointer; }
+
+        #status {
+            font-size: 10px; color: #555588; margin-top: 2px;
+            border-top: 1px solid rgba(150,150,255,0.1);
+            padding-top: 8px; word-break: break-all;
+        }
+
+        /* ── Drop / load overlay ── */
+        #overlay {
+            position: fixed; inset: 0; z-index: 50;
+            display: flex; align-items: center; justify-content: center;
+            background: rgba(8, 8, 22, 0.96);
+            flex-direction: column; gap: 24px;
+            transition: opacity 0.4s;
+        }
+        #overlay.hidden { opacity: 0; pointer-events: none; }
+        .overlay-card {
+            border: 2px dashed rgba(150,150,255,0.3);
+            border-radius: 14px; padding: 40px 60px;
+            text-align: center; color: white;
+            max-width: 520px; width: 90%;
+            transition: border-color 0.2s, background 0.2s;
+        }
+        #overlay.dragover .overlay-card {
+            border-color: #e94560;
+            background: rgba(233, 69, 96, 0.06);
+        }
+        .overlay-card h2 {
+            font-size: 22px; margin: 0 0 8px; color: #e94560;
+            letter-spacing: 2px;
+        }
+        .overlay-card p { font-size: 13px; color: #888aaa; margin: 6px 0; }
+        .overlay-card .hint { font-size: 11px; color: #555577; margin-top: 12px; }
+        .overlay-btns { display: flex; gap: 12px; justify-content: center; margin-top: 18px; }
+        .big-btn {
+            padding: 10px 24px; font-size: 13px; border-radius: 7px;
+            cursor: pointer; border: 1px solid rgba(150,150,255,0.3);
+            background: #1a1a3a; color: #dde; transition: background 0.15s;
+            font-family: "Consolas", monospace;
+        }
+        .big-btn:hover { background: #2a2a55; }
+        .big-btn.primary { background: #e94560; border-color: #ff6680; color: white; }
+        .big-btn.primary:hover { background: #c73450; }
+
+        /* ── File input (hidden) ── */
+        #fileInput { display: none; }
+
+        /* ── Info badge ── */
+        #infoBadge {
+            position: fixed; bottom: 12px; right: 12px; z-index: 100;
+            background: rgba(10,10,30,0.8); border-radius: 7px;
+            padding: 6px 12px; font-size: 10px; color: #555577;
+            border: 1px solid rgba(150,150,255,0.1);
+        }
+
+        /* ── Canvas ── */
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+<!-- HUD -->
+<div id="ui">
+    <h3>⬛ DISPLACE Viewer</h3>
+
+    <div class="hud-row">
+        <button id="playBtn">▶ Play / Pause</button>
+        <button id="reloadBtn">📁 Load Files</button>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Depth Strength</span>
+        <input type="range" id="depthSlider" min="0" max="2" step="0.05" value="0.5">
+        <span id="depthVal" style="font-size:11px;color:#aaa;min-width:30px">0.50</span>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Grid Segments</span>
+        <input type="range" id="gridSlider" min="32" max="512" step="32" value="256">
+        <span id="gridVal" style="font-size:11px;color:#aaa;min-width:36px">256</span>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Auto Rotate</span>
+        <input type="checkbox" id="autoRotate" checked>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Wireframe</span>
+        <input type="checkbox" id="wireframe">
+    </div>
+
+    <div class="hud-row" style="font-size:10px;color:#555577;">
+        🖱 Drag to orbit  ·  Scroll to zoom
+    </div>
+
+    <div id="status">Drop MP4 files or use Load Files button</div>
+</div>
+
+<!-- Drop / Load overlay -->
+<div id="overlay">
+    <div class="overlay-card">
+        <h2>⬛ DISPLACE</h2>
+        <p>Drop <strong>original.mp4</strong> + <strong>depth.mp4</strong> onto this window</p>
+        <p style="color:#aaaacc">or use the button below to browse for them</p>
+        <p class="hint">The depth map video warps geometry in real-time via WebGL displacement shader</p>
+        <div class="overlay-btns">
+            <button class="big-btn primary" onclick="document.getElementById('fileInput').click()">📁 Browse for MP4 Files</button>
+        </div>
+        <p class="hint" style="margin-top:20px">Both files at once: Ctrl+click to select multiple</p>
+    </div>
+</div>
+
+<input type="file" id="fileInput" accept="video/*" multiple>
+<div id="infoBadge">Three.js WebGL Depth Viewer · DISPLACE-MINECRAFT</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.165.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ─────────────────────────────────────────────────────────────────────────────
+//  Scene setup
+// ─────────────────────────────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0a18);
+scene.fog = new THREE.FogExp2(0x0a0a18, 0.08);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(0, 0.4, 2.8);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+// Orbit controls
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 0.5;
+controls.maxDistance = 10;
+controls.target.set(0, 0, 0);
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Shader plane
+// ─────────────────────────────────────────────────────────────────────────────
+let currentSegments = 256;
+let geometry = new THREE.PlaneGeometry(16/9, 1, currentSegments, currentSegments);
+
+const vertexShader = `
+    uniform sampler2D uDepthMap;
+    uniform float uDepthStrength;
+    uniform bool uHasDepth;
+    varying vec2 vUv;
+
+    void main() {
+        vUv = uv;
+        vec3 pos = position;
+        if (uHasDepth) {
+            float depth = texture2D(uDepthMap, uv).r;
+            pos.z += (depth - 0.5) * uDepthStrength;
+        }
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    }
+`;
+
+const fragmentShader = `
+    uniform sampler2D uColorMap;
+    uniform bool uHasColor;
+    varying vec2 vUv;
+
+    void main() {
+        if (uHasColor) {
+            gl_FragColor = texture2D(uColorMap, vUv);
+        } else {
+            // Checkerboard placeholder
+            float checker = mod(floor(vUv.x * 16.0) + floor(vUv.y * 9.0), 2.0);
+            gl_FragColor = vec4(vec3(0.1 + checker * 0.05), 1.0);
+        }
+    }
+`;
+
+const uniforms = {
+    uColorMap:      { value: null },
+    uDepthMap:      { value: null },
+    uDepthStrength: { value: 0.5 },
+    uHasDepth:      { value: false },
+    uHasColor:      { value: false },
+};
+
+const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    side: THREE.DoubleSide,
+});
+
+let mesh = new THREE.Mesh(geometry, material);
+scene.add(mesh);
+
+// Subtle ambient + point light (affects nothing since no lighting in shader, but kept for future)
+scene.add(new THREE.AmbientLight(0x334466, 0.5));
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  State
+// ─────────────────────────────────────────────────────────────────────────────
+let colorVideo = null;
+let depthVideo = null;
+let colorTex = null;
+let depthTex = null;
+let autoRotate = true;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Video loader
+// ─────────────────────────────────────────────────────────────────────────────
+function makeVideoTexture(video) {
+    const tex = new THREE.VideoTexture(video);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.format = THREE.RGBAFormat;
+    return tex;
+}
+
+function loadColorVideo(url, label) {
+    const video = document.createElement('video');
+    video.src = url;
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.crossOrigin = 'anonymous';
+    video.play().catch(() => {});
+    colorVideo = video;
+    if (colorTex) colorTex.dispose();
+    colorTex = makeVideoTexture(video);
+    uniforms.uColorMap.value = colorTex;
+    uniforms.uHasColor.value = true;
+    updateStatus(`Color: ${label}`);
+}
+
+function loadDepthVideo(url, label) {
+    const video = document.createElement('video');
+    video.src = url;
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.crossOrigin = 'anonymous';
+    video.play().catch(() => {});
+    depthVideo = video;
+    if (depthTex) depthTex.dispose();
+    depthTex = makeVideoTexture(video);
+    uniforms.uDepthMap.value = depthTex;
+    uniforms.uHasDepth.value = true;
+    updateStatus(getStatusText());
+}
+
+function getStatusText() {
+    const parts = [];
+    if (colorVideo) parts.push(`Color ✅`);
+    if (depthVideo) parts.push(`Depth ✅`);
+    if (!parts.length) return 'Drop MP4 files or use Load Files button';
+    return parts.join('  ·  ');
+}
+
+function updateStatus(msg) {
+    document.getElementById('status').textContent = msg;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  File handling
+// ─────────────────────────────────────────────────────────────────────────────
+function processFiles(files) {
+    let loadedAny = false;
+
+    // Identify color vs depth by filename
+    const colorFile = files.find(f => /original|color/i.test(f.name) || !/depth/i.test(f.name));
+    const depthFile = files.find(f => /depth/i.test(f.name));
+
+    // If only one file and it's not named "depth", treat it as color
+    if (files.length === 1 && !depthFile) {
+        loadColorVideo(URL.createObjectURL(files[0]), files[0].name);
+        loadedAny = true;
+    } else {
+        if (colorFile) {
+            loadColorVideo(URL.createObjectURL(colorFile), colorFile.name);
+            loadedAny = true;
+        }
+        if (depthFile) {
+            loadDepthVideo(URL.createObjectURL(depthFile), depthFile.name);
+            loadedAny = true;
+        }
+    }
+
+    if (loadedAny) hideOverlay();
+}
+
+function hideOverlay() {
+    const ov = document.getElementById('overlay');
+    ov.classList.add('hidden');
+    setTimeout(() => ov.style.display = 'none', 450);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  URL parameter auto-load (from launcher.py HTTP server)
+// ─────────────────────────────────────────────────────────────────────────────
+function autoLoadFromParams() {
+    const params = new URLSearchParams(location.search);
+    const originalUrl = params.get('original');
+    const depthUrl = params.get('depth');
+
+    if (originalUrl) {
+        loadColorVideo(originalUrl, originalUrl.split('/').pop());
+    }
+    if (depthUrl) {
+        loadDepthVideo(depthUrl, depthUrl.split('/').pop());
+    }
+    if (originalUrl || depthUrl) {
+        hideOverlay();
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  UI events
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Play / Pause
+document.getElementById('playBtn').onclick = () => {
+    if (colorVideo) {
+        if (colorVideo.paused) {
+            colorVideo.play();
+            if (depthVideo) depthVideo.play();
+        } else {
+            colorVideo.pause();
+            if (depthVideo) depthVideo.pause();
+        }
+    }
+};
+
+// Depth strength slider
+const depthSlider = document.getElementById('depthSlider');
+const depthValEl = document.getElementById('depthVal');
+depthSlider.oninput = (e) => {
+    const v = parseFloat(e.target.value);
+    uniforms.uDepthStrength.value = v;
+    depthValEl.textContent = v.toFixed(2);
+};
+
+// Grid segments slider — rebuilds geometry
+const gridSlider = document.getElementById('gridSlider');
+const gridValEl = document.getElementById('gridVal');
+gridSlider.oninput = (e) => {
+    const segs = parseInt(e.target.value);
+    gridValEl.textContent = segs;
+    if (segs === currentSegments) return;
+    currentSegments = segs;
+    scene.remove(mesh);
+    geometry.dispose();
+    geometry = new THREE.PlaneGeometry(16/9, 1, segs, segs);
+    mesh = new THREE.Mesh(geometry, material);
+    scene.add(mesh);
+};
+
+// Auto rotate
+document.getElementById('autoRotate').onchange = (e) => {
+    autoRotate = e.target.checked;
+    if (!autoRotate) mesh.rotation.y = 0;
+};
+
+// Wireframe
+document.getElementById('wireframe').onchange = (e) => {
+    material.wireframe = e.target.checked;
+};
+
+// Load Files button (top HUD)
+document.getElementById('reloadBtn').onclick = () => {
+    document.getElementById('fileInput').click();
+};
+
+// File input handler
+document.getElementById('fileInput').onchange = (e) => {
+    const files = [...e.target.files];
+    if (files.length) processFiles(files);
+    e.target.value = ''; // reset so same file can be re-selected
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Drag & Drop on overlay
+// ─────────────────────────────────────────────────────────────────────────────
+const overlay = document.getElementById('overlay');
+
+['dragenter', 'dragover'].forEach(ev => {
+    document.addEventListener(ev, (e) => {
+        e.preventDefault();
+        overlay.classList.add('dragover');
+        // Show overlay if hidden
+        if (overlay.style.display === 'none') {
+            overlay.style.display = 'flex';
+            overlay.classList.remove('hidden');
+        }
+    });
+});
+
+['dragleave'].forEach(ev => {
+    document.addEventListener(ev, (e) => {
+        if (e.relatedTarget === null) overlay.classList.remove('dragover');
+    });
+});
+
+document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    overlay.classList.remove('dragover');
+    const files = [...e.dataTransfer.files].filter(f => f.type.startsWith('video/') || /\.mp4$/i.test(f.name));
+    if (files.length) processFiles(files);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Render loop
+// ─────────────────────────────────────────────────────────────────────────────
+let rotY = 0;
+
+function animate() {
+    requestAnimationFrame(animate);
+
+    if (autoRotate) {
+        rotY += 0.004;
+        mesh.rotation.y = Math.sin(rotY) * 0.35; // gentle pendulum sway
+    }
+
+    // Keep depth video synced to color video
+    if (colorVideo && depthVideo && !colorVideo.paused) {
+        const diff = Math.abs(colorVideo.currentTime - depthVideo.currentTime);
+        if (diff > 0.1) depthVideo.currentTime = colorVideo.currentTime;
+    }
+
+    // Mark textures for update every frame while playing
+    if (colorTex && colorVideo && !colorVideo.paused) colorTex.needsUpdate = true;
+    if (depthTex && depthVideo && !depthVideo.paused) depthTex.needsUpdate = true;
+
+    controls.update();
+    renderer.render(scene, camera);
+}
+animate();
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Resize
+// ─────────────────────────────────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Auto-load from URL params on page open (set by launcher.py)
+// ─────────────────────────────────────────────────────────────────────────────
+window.addEventListener('load', autoLoadFromParams);
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+# ── Generated frame output (can be many GB) ────────────────────────────────
+USE EDITION 2/output/
+
+# ── Pipeline session data ───────────────────────────────────────────────────
+sessions/
+
+# ── Temporary ffmpeg working files ─────────────────────────────────────────
+ffmpeg_temp/
+
+# ── Python cache ────────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ── VS Code workspace settings ──────────────────────────────────────────────
+.vscode/
+
+# ── OS junk ─────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db

@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DISPLACE — 3D Video Depth Player</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        body { margin: 0; overflow: hidden; background: #0a0a18; font-family: "Consolas", monospace; }
+
+        /* ── HUD ── */
+        #ui {
+            position: fixed; top: 12px; left: 12px; z-index: 100;
+            background: rgba(10, 10, 30, 0.90);
+            backdrop-filter: blur(8px);
+            padding: 14px 16px; border-radius: 10px;
+            color: #dde; border: 1px solid rgba(150,150,255,0.15);
+            display: flex; flex-direction: column; gap: 10px;
+            min-width: 260px; user-select: none;
+        }
+        #ui h3 {
+            margin: 0 0 2px; font-size: 13px; color: #e94560;
+            letter-spacing: 1.5px; text-transform: uppercase;
+        }
+        .hud-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .hud-label { font-size: 11px; color: #8888aa; min-width: 100px; }
+
+        button {
+            padding: 5px 13px; cursor: pointer;
+            background: #1e1e3a; color: #dde;
+            border: 1px solid rgba(150,150,255,0.25); border-radius: 5px;
+            font-family: "Consolas", monospace; font-size: 11px;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        button:hover { background: #2a2a50; border-color: #e94560; }
+        button.active { background: #e94560; border-color: #ff6680; color: white; }
+
+        input[type="range"] {
+            -webkit-appearance: none; width: 120px; height: 4px;
+            background: #333366; border-radius: 2px; outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 14px; height: 14px;
+            border-radius: 50%; background: #e94560; cursor: pointer;
+        }
+        input[type="checkbox"] { accent-color: #e94560; cursor: pointer; }
+
+        /* Frame counter badge */
+        #frameBadge {
+            font-size: 12px; color: #e94560; letter-spacing: 1px;
+            background: rgba(233,69,96,0.1); border-radius: 4px;
+            padding: 2px 8px; border: 1px solid rgba(233,69,96,0.25);
+        }
+
+        #status {
+            font-size: 10px; color: #555588; margin-top: 2px;
+            border-top: 1px solid rgba(150,150,255,0.1);
+            padding-top: 8px; word-break: break-word;
+        }
+
+        /* ── Buffering badge (bottom-right, non-blocking) ── */
+        #bufferBadge {
+            position: fixed; bottom: 44px; right: 12px; z-index: 100;
+            background: rgba(10,10,30,0.90);
+            backdrop-filter: blur(6px);
+            border: 1px solid rgba(233,69,96,0.30);
+            border-radius: 8px; padding: 8px 14px;
+            font-size: 11px; color: #ccccee;
+            display: flex; flex-direction: column; gap: 5px;
+            min-width: 200px;
+            transition: opacity 0.6s;
+        }
+        #bufferBadge.hidden { opacity: 0; pointer-events: none; }
+        #bufferBadge .buf-title { color: #e94560; font-size: 10px; letter-spacing: 1px; }
+        #bufferProgressWrap {
+            width: 100%; height: 3px;
+            background: #1a1a3a; border-radius: 2px; overflow: hidden;
+        }
+        #bufferProgressBar {
+            height: 100%; width: 0%; background: #e94560;
+            border-radius: 2px; transition: width 0.12s;
+        }
+
+        /* ── Info badge (bottom right) ── */
+        #infoBadge {
+            position: fixed; bottom: 12px; right: 12px; z-index: 100;
+            background: rgba(10,10,30,0.8); border-radius: 7px;
+            padding: 6px 12px; font-size: 10px; color: #555577;
+            border: 1px solid rgba(150,150,255,0.1);
+        }
+
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+<!-- HUD -->
+<div id="ui">
+    <h3>⬛ DISPLACE — 3D Video</h3>
+
+    <div class="hud-row">
+        <button id="playBtn">▶ Play</button>
+        <button id="restartBtn">⏮ Restart</button>
+        <span id="frameBadge">Frame 0 / 0</span>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Depth Intensity</span>
+        <input type="range" id="depthSlider" min="0" max="3" step="0.05" value="0.6">
+        <span id="depthVal" style="font-size:11px;color:#aaa;min-width:32px">0.60</span>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Grid Segments</span>
+        <input type="range" id="gridSlider" min="64" max="512" step="32" value="256">
+        <span id="gridVal" style="font-size:11px;color:#aaa;min-width:36px">256</span>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Playback FPS</span>
+        <input type="range" id="fpsSlider" min="1" max="60" step="1" value="24">
+        <span id="fpsVal" style="font-size:11px;color:#aaa;min-width:36px">24</span>
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Auto Rotate</span>
+        <input type="checkbox" id="autoRotate">
+    </div>
+
+    <div class="hud-row">
+        <span class="hud-label">Wireframe</span>
+        <input type="checkbox" id="wireframe">
+    </div>
+
+    <div class="hud-row" style="font-size:10px;color:#555577;">
+        🖱 Drag to orbit · Scroll to zoom
+    </div>
+
+    <div id="status">Loading manifest…</div>
+</div>
+
+<!-- Non-blocking buffering badge -->
+<div id="bufferBadge">
+    <span class="buf-title">⬛ BUFFERING</span>
+    <span id="bufferLabel">Loading frame 0 / 0</span>
+    <div id="bufferProgressWrap"><div id="bufferProgressBar"></div></div>
+</div>
+
+<div id="infoBadge">Three.js WebGL · DISPLACE USE EDITION 2</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.165.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Scene + Renderer
+// ═══════════════════════════════════════════════════════════════════════════════
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x080814);
+scene.fog = new THREE.FogExp2(0x080814, 0.07);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(0, 0.3, 2.6);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.minDistance = 0.4;
+controls.maxDistance = 12;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Shader Plane (displaced point cloud style — same as parent project)
+// ═══════════════════════════════════════════════════════════════════════════════
+let currentSegments = 256;
+let geometry = new THREE.PlaneGeometry(16 / 9, 1, currentSegments, currentSegments);
+
+const vertexShader = `
+    uniform sampler2D uDepthMap;
+    uniform float     uDepthStrength;
+    uniform bool      uHasDepth;
+    varying vec2      vUv;
+    varying float     vDepth;
+
+    void main() {
+        vUv = uv;
+        vec3 pos = position;
+        float d = 0.0;
+        if (uHasDepth) {
+            d = texture2D(uDepthMap, uv).r;
+            pos.z += (d - 0.5) * uDepthStrength;
+        }
+        vDepth = d;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    }
+`;
+
+const fragmentShader = `
+    uniform sampler2D uColorMap;
+    uniform bool      uHasColor;
+    varying vec2      vUv;
+    varying float     vDepth;
+
+    void main() {
+        vec4 col = uHasColor
+            ? texture2D(uColorMap, vUv)
+            : vec4(vec3(0.08 + mod(floor(vUv.x*16.0)+floor(vUv.y*9.0),2.0)*0.04), 1.0);
+        // Subtle depth-based tint (blue near, warm far)
+        float tint = vDepth;
+        col.rgb = mix(col.rgb * vec3(0.85, 0.90, 1.05), col.rgb * vec3(1.05, 0.95, 0.85), tint);
+        gl_FragColor = col;
+    }
+`;
+
+const uniforms = {
+    uColorMap:      { value: null },
+    uDepthMap:      { value: null },
+    uDepthStrength: { value: 0.6 },
+    uHasDepth:      { value: false },
+    uHasColor:      { value: false },
+};
+
+const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    side: THREE.DoubleSide,
+});
+
+let mesh = new THREE.Mesh(geometry, material);
+scene.add(mesh);
+scene.add(new THREE.AmbientLight(0x334466, 0.4));
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Frame storage — lazily loaded ImageBitmaps
+// ═══════════════════════════════════════════════════════════════════════════════
+let colorBitmaps = [];   // ImageBitmap[] (sparse — may have holes while buffering)
+let depthBitmaps = [];   // ImageBitmap[]
+let frameCount   = 0;
+let fps          = 24;
+let loadedCount  = 0;    // how many frames fully loaded so far
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Playback state
+// ═══════════════════════════════════════════════════════════════════════════════
+let currentFrame   = 0;
+let isPlaying      = false;
+let lastFrameTime  = 0;       // performance.now() timestamp of last frame advance
+const FRAME_MS     = () => 1000 / fps;
+
+// Texture objects updated each frame
+let colorTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+let depthTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+uniforms.uColorMap.value = colorTex;
+uniforms.uDepthMap.value = depthTex;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Buffering badge helpers
+// ═══════════════════════════════════════════════════════════════════════════════
+const bufBadge = document.getElementById('bufferBadge');
+const bufLabel = document.getElementById('bufferLabel');
+const bufBar   = document.getElementById('bufferProgressBar');
+
+function updateBufferBadge(loaded, total) {
+    const pct = total > 0 ? (loaded / total * 100) : 0;
+    bufBar.style.width = pct.toFixed(1) + '%';
+    bufLabel.textContent = `Frame ${loaded} / ${total}  (${pct.toFixed(0)}%)`;
+}
+
+function hideBufferBadge() {
+    bufBadge.classList.add('hidden');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Apply a frame to the 3D plane
+// ═══════════════════════════════════════════════════════════════════════════════
+function applyFrame(index) {
+    if (index < 0 || index >= frameCount) return;
+    if (!colorBitmaps[index] || !depthBitmaps[index]) return;
+
+    colorTex.dispose();
+    depthTex.dispose();
+
+    colorTex = new THREE.CanvasTexture(colorBitmaps[index]);
+    colorTex.minFilter = THREE.LinearFilter;
+    colorTex.magFilter = THREE.LinearFilter;
+    colorTex.flipY     = true;
+
+    depthTex = new THREE.CanvasTexture(depthBitmaps[index]);
+    depthTex.minFilter = THREE.LinearFilter;
+    depthTex.magFilter = THREE.LinearFilter;
+    depthTex.flipY     = true;
+
+    uniforms.uColorMap.value = colorTex;
+    uniforms.uDepthMap.value = depthTex;
+    uniforms.uHasColor.value = true;
+    uniforms.uHasDepth.value = true;
+
+    updateFrameBadge(index);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Load a single frame pair (color + depth)
+// ═══════════════════════════════════════════════════════════════════════════════
+async function loadFrame(i) {
+    // pipeline.py saves frames as color_1.jpg … color_N.jpg  (1-based, no padding)
+    const fid = i + 1;
+    const [cb, db] = await Promise.all([
+        fetch(`output/color/color_${fid}.jpg`).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => createImageBitmap(b)),
+        fetch(`output/depth/depth_${fid}.png`).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => createImageBitmap(b)),
+    ]);
+    colorBitmaps[i] = cb;
+    depthBitmaps[i] = db;
+    loadedCount++;
+    updateBufferBadge(loadedCount, frameCount);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Streaming background loader — loads frames 1..N in batches after frame 0
+// ═══════════════════════════════════════════════════════════════════════════════
+async function loadRemainingFrames() {
+    const BATCH = 16;
+    for (let start = 1; start < frameCount; start += BATCH) {
+        const end = Math.min(start + BATCH, frameCount);
+        const batch = [];
+        for (let i = start; i < end; i++) batch.push(loadFrame(i));
+        await Promise.all(batch);
+    }
+    // All done — fade out badge
+    updateBufferBadge(frameCount, frameCount);
+    await new Promise(r => setTimeout(r, 600));
+    hideBufferBadge();
+    updateStatus(`${frameCount} frames ready · ${fps} FPS playback`);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Manifest fetch + boot  — INSTANT START
+// ═══════════════════════════════════════════════════════════════════════════════
+async function boot() {
+    updateStatus('Fetching manifest…');
+    let manifest;
+    try {
+        const res = await fetch('output/manifest.json');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        manifest = await res.json();
+    } catch (e) {
+        updateStatus(`⚠ Could not load manifest: ${e.message}  — Run process_video.py first.`);
+        bufLabel.textContent = 'No manifest found.';
+        return;
+    }
+
+    frameCount = manifest.frame_count || 0;
+    fps        = Math.round(manifest.fps || 24);   // always integer — avoids fractional FRAME_MS drift
+
+    // Sync the HUD slider to the actual (rounded) fps from the manifest
+    const _fpsSlider = document.getElementById('fpsSlider');
+    const _fpsValEl  = document.getElementById('fpsVal');
+    if (_fpsSlider) { _fpsSlider.value = fps; _fpsValEl.textContent = fps; }
+
+    // Tell the remote control this session's frame count and fps
+    remoteRegister(frameCount, fps);
+    // Start polling the remote for play/pause/seek/fps commands
+    remoteStartPoll();
+
+    if (frameCount === 0) {
+        updateStatus('⚠ manifest.json reports 0 frames.');
+        return;
+    }
+
+    updateStatus(`Loading frame 0 of ${frameCount}…`);
+    updateBufferBadge(0, frameCount);
+
+    // ── Step 1: Load frame 0 only — immediate display ──
+    try {
+        await loadFrame(0);
+    } catch (e) {
+        updateStatus(`⚠ Could not load frame 0: ${e.message}`);
+        return;
+    }
+
+    // ── Step 2: Show frame 0 and start playback instantly ──
+    applyFrame(0);
+    startPlayback();
+    updateStatus(`Buffering ${frameCount} frames in background…`);
+
+    // ── Step 3: Load all remaining frames in background (non-blocking) ──
+    loadRemainingFrames();   // intentionally NOT awaited
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Playback control
+// ═══════════════════════════════════════════════════════════════════════════════
+function startPlayback() {
+    isPlaying     = true;
+    lastFrameTime = performance.now();
+    document.getElementById('playBtn').textContent = '⏸ Pause';
+    document.getElementById('playBtn').classList.add('active');
+}
+
+function pausePlayback() {
+    isPlaying = false;
+    document.getElementById('playBtn').textContent = '▶ Play';
+    document.getElementById('playBtn').classList.remove('active');
+}
+
+function togglePlayback() {
+    if (isPlaying) pausePlayback(); else startPlayback();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Remote Control bridge  (viewer_remote.py  ←→  port 7001)
+//  All fetches are fire-and-forget — if the remote isn't running, nothing breaks.
+// ═══════════════════════════════════════════════════════════════════════════════
+const REMOTE = 'http://127.0.0.1:7001';
+let _remoteActive = true;   // optimistic — assume remote is running; set false on error
+
+/** Called once after manifest is loaded — tells the remote how many frames exist */
+function remoteRegister(total, fps) {
+    fetch(`${REMOTE}/register?total=${total}&fps=${fps}`, { method: 'POST', mode: 'cors' })
+        .then(() => { _remoteActive = true; })
+        .catch(() => {});  // remote not running — silently ignore
+}
+
+/** Called after each frame advance — keeps the remote scrubber in sync */
+function remoteSync(frame) {
+    fetch(`${REMOTE}/sync?frame=${frame}`, { method: 'POST', mode: 'cors' }).catch(() => {});
+}
+
+/** Poll the remote every 100 ms and apply play/pause/seek/fps commands.
+ *  Always polls — no early-return guard — so pressing Play always works. */
+function remoteStartPoll() {
+    setInterval(() => {
+        fetch(`${REMOTE}/state`, { mode: 'cors' })
+            .then(r => r.json())
+            .then(s => {
+                _remoteActive = true;
+
+                // ── Play / Pause ──────────────────────────────────────────
+                if (s.playing && !isPlaying) {
+                    startPlayback();
+                } else if (!s.playing && isPlaying) {
+                    pausePlayback();
+                }
+
+                // ── FPS change ────────────────────────────────────────────
+                const newFps = Math.max(1, Math.min(60, Math.round(s.fps)));
+                if (newFps !== fps) {
+                    fps = newFps;
+                    lastFrameTime = performance.now();
+                    const sl = document.getElementById('fpsSlider');
+                    const vl = document.getElementById('fpsVal');
+                    if (sl) { sl.value = fps; vl.textContent = fps; }
+                }
+
+                // ── Seek ──────────────────────────────────────────────────
+                const seekTo = s.seek_to;
+                if (seekTo >= 0 && seekTo !== currentFrame) {
+                    const target = Math.max(0, Math.min(frameCount - 1, seekTo));
+                    if (colorBitmaps[target] && depthBitmaps[target]) {
+                        currentFrame  = target;
+                        lastFrameTime = performance.now();
+                        applyFrame(currentFrame);
+                    }
+                }
+            })
+            .catch(() => { _remoteActive = false; });
+    }, 100);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Render loop — 24-FPS frame ticker using delta accumulator
+//  If the next frame isn't loaded yet, hold on the last ready frame (graceful).
+// ═══════════════════════════════════════════════════════════════════════════════
+let rotY = 0;
+let autoRotate = false;
+
+function animate(now) {
+    requestAnimationFrame(animate);
+
+    if (autoRotate) {
+        rotY += 0.003;
+        mesh.rotation.y = Math.sin(rotY) * 0.30;
+    }
+
+    // Advance frames at exactly TARGET FPS (not tied to monitor Hz)
+    if (isPlaying && frameCount > 0) {
+        const delta = now - lastFrameTime;
+        if (delta >= FRAME_MS()) {
+            const advance = Math.floor(delta / FRAME_MS());
+            lastFrameTime = now - (delta % FRAME_MS());  // carry remainder
+
+            // Find the next frame that is actually loaded (skip if buffering)
+            let candidate = (currentFrame + advance) % frameCount;
+            if (colorBitmaps[candidate] && depthBitmaps[candidate]) {
+                currentFrame = candidate;
+                applyFrame(currentFrame);
+                remoteSync(currentFrame);   // keep remote scrubber in sync
+            } else {
+                // Frame not buffered yet — scan backward for last ready frame
+                let found = -1;
+                for (let k = candidate; k >= 0; k--) {
+                    if (colorBitmaps[k] && depthBitmaps[k]) { found = k; break; }
+                }
+                if (found >= 0 && found !== currentFrame) {
+                    currentFrame = found;
+                    applyFrame(currentFrame);
+                }
+                // else: hold current frame silently until buffer catches up
+            }
+        }
+    }
+
+    controls.update();
+    renderer.render(scene, camera);
+}
+animate(performance.now());
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  UI helpers
+// ═══════════════════════════════════════════════════════════════════════════════
+function updateStatus(msg) {
+    document.getElementById('status').textContent = msg;
+}
+
+function updateFrameBadge(index) {
+    document.getElementById('frameBadge').textContent =
+        `Frame ${String(index + 1).padStart(String(frameCount).length, '0')} / ${frameCount}`;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  UI events
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Play / Pause
+document.getElementById('playBtn').onclick = togglePlayback;
+
+// Restart
+document.getElementById('restartBtn').onclick = () => {
+    currentFrame  = 0;
+    lastFrameTime = performance.now();
+    applyFrame(0);
+    if (!isPlaying) startPlayback();
+};
+
+// Depth Intensity slider
+const depthSlider = document.getElementById('depthSlider');
+const depthValEl  = document.getElementById('depthVal');
+depthSlider.oninput = (e) => {
+    const v = parseFloat(e.target.value);
+    uniforms.uDepthStrength.value = v;
+    depthValEl.textContent = v.toFixed(2);
+};
+
+// Grid Segments slider — rebuilds geometry
+const gridSlider = document.getElementById('gridSlider');
+const gridValEl  = document.getElementById('gridVal');
+gridSlider.oninput = (e) => {
+    const segs = parseInt(e.target.value);
+    gridValEl.textContent = segs;
+    if (segs === currentSegments) return;
+    currentSegments = segs;
+    scene.remove(mesh);
+    geometry.dispose();
+    geometry = new THREE.PlaneGeometry(16 / 9, 1, segs, segs);
+    mesh = new THREE.Mesh(geometry, material);
+    scene.add(mesh);
+};
+
+// FPS slider — integer steps only, so FRAME_MS stays clean
+const fpsSlider = document.getElementById('fpsSlider');
+const fpsValEl  = document.getElementById('fpsVal');
+fpsSlider.value = fps;
+fpsValEl.textContent = fps;
+fpsSlider.oninput = (e) => {
+    fps = parseInt(e.target.value, 10);
+    fpsValEl.textContent = fps;
+    // Reset lastFrameTime so the new interval starts cleanly
+    lastFrameTime = performance.now();
+};
+
+// Auto Rotate
+document.getElementById('autoRotate').onchange = (e) => {
+    autoRotate = e.target.checked;
+    if (!autoRotate) mesh.rotation.y = 0;
+};
+
+// Wireframe
+document.getElementById('wireframe').onchange = (e) => {
+    material.wireframe = e.target.checked;
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Keyboard shortcuts
+// ═══════════════════════════════════════════════════════════════════════════════
+document.addEventListener('keydown', (e) => {
+    switch (e.key) {
+        case ' ':
+            e.preventDefault();
+            togglePlayback();
+            break;
+        case 'ArrowRight':
+            if (!isPlaying) {
+                let next = (currentFrame + 1) % frameCount;
+                if (colorBitmaps[next] && depthBitmaps[next]) {
+                    currentFrame = next;
+                    applyFrame(currentFrame);
+                }
+            }
+            break;
+        case 'ArrowLeft':
+            if (!isPlaying) {
+                let prev = (currentFrame - 1 + frameCount) % frameCount;
+                if (colorBitmaps[prev] && depthBitmaps[prev]) {
+                    currentFrame = prev;
+                    applyFrame(currentFrame);
+                }
+            }
+            break;
+        case 'Home':
+            currentFrame = 0;
+            lastFrameTime = performance.now();
+            applyFrame(0);
+            break;
+    }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Resize
+// ═══════════════════════════════════════════════════════════════════════════════
+window.addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Boot
+// ═══════════════════════════════════════════════════════════════════════════════
+window.addEventListener('load', boot);
+</script>
+</body>
+</html>
